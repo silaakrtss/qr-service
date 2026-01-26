@@ -1,9 +1,7 @@
-from flask import Flask, request, jsonify, send_file
+from flask import Flask, request, jsonify, send_file, render_template
 import qrcode
 import uuid
 import os
-import json
-from threading import Lock
 from PIL import Image
 
 # Optional dependency for decoding
@@ -15,65 +13,22 @@ except ImportError:
 
 app = Flask(__name__)
 
-# ----------------------------
 # Folders
-# ----------------------------
 QR_FOLDER = "static/qr"
 UPLOAD_FOLDER = "static/uploads"
-STATS_FILE = "stats.json"
 
 os.makedirs(QR_FOLDER, exist_ok=True)
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-# ----------------------------
 # Allowed upload extensions
-# ----------------------------
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg"}
 
-# ----------------------------
-# Stats (persistent + safe)
-# ----------------------------
-stats_lock = Lock()
-
-
-def load_stats():
-    if not os.path.exists(STATS_FILE):
-        return {"generated": 0, "decoded": 0, "uploaded": 0}
-    try:
-        with open(STATS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"generated": 0, "decoded": 0, "uploaded": 0}
-
-
-def save_stats(stats):
-    with open(STATS_FILE, "w", encoding="utf-8") as f:
-        json.dump(stats, f, indent=2)
-
-
-stats = load_stats()
-
-
-def increment_stat(key):
-    with stats_lock:
-        stats[key] = stats.get(key, 0) + 1
-        save_stats(stats)
-
-
-# ----------------------------
-# Helpers
-# ----------------------------
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
-
-# ----------------------------
-# Routes
-# ----------------------------
 @app.route("/")
 def home():
-    return "QR Service is running!"
-
+     return render_template("index.html")
 
 # ----------------------------
 # POST /generate
@@ -84,28 +39,44 @@ def generate_qr():
         return jsonify({"error": "JSON body required"}), 400
 
     data = request.json.get("data")
+    color = request.json.get("color", "black")
+    bg_color = request.json.get("bgColor", "white")
+    size = int(request.json.get("size", 200))
+    error_level = request.json.get("errorCorrection", "M").upper()
+
     if not data:
         return jsonify({"error": "data field is required"}), 400
+
+    # Hata düzeltme seviyesi
+    error_map = {
+        "L": qrcode.constants.ERROR_CORRECT_L,
+        "M": qrcode.constants.ERROR_CORRECT_M,
+        "Q": qrcode.constants.ERROR_CORRECT_Q,
+        "H": qrcode.constants.ERROR_CORRECT_H
+    }
+    ec_level = error_map.get(error_level, qrcode.constants.ERROR_CORRECT_M)
 
     filename = f"{uuid.uuid4()}.png"
     filepath = os.path.join(QR_FOLDER, filename)
 
-    qr = qrcode.QRCode(version=1, box_size=10, border=4)
+    qr = qrcode.QRCode(
+        version=1,
+        error_correction=ec_level,
+        box_size=10,
+        border=4
+    )
     qr.add_data(data)
     qr.make(fit=True)
 
-    img = qr.make_image(fill_color="black", back_color="white")
+    img = qr.make_image(fill_color=color, back_color=bg_color)
+    img = img.resize((size, size))
     img.save(filepath)
-
-    # Stats
-    increment_stat("generated")
 
     return jsonify({
         "message": "QR code generated",
         "filename": filename,
         "download_url": f"/download/{filename}"
     }), 201
-
 
 # ----------------------------
 # POST /upload
@@ -131,15 +102,11 @@ def upload_file():
 
     file.save(filepath)
 
-    # Stats
-    increment_stat("uploaded")
-
     return jsonify({
         "message": "File uploaded successfully",
         "filename": filename,
         "file_path": f"/static/uploads/{filename}"
     }), 201
-
 
 # ----------------------------
 # POST /decode
@@ -166,19 +133,13 @@ def decode_qr():
         if not decoded_objects:
             return jsonify({"error": "QR code could not be decoded"}), 400
 
-        decoded_data = decoded_objects[0].data.decode("utf-8")
-
-        # Stats
-        increment_stat("decoded")
-
         return jsonify({
             "message": "QR code decoded successfully",
-            "data": decoded_data
+            "data": decoded_objects[0].data.decode("utf-8")
         }), 200
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
 
 # ----------------------------
 # GET /download
@@ -195,19 +156,6 @@ def download_qr(filename):
         as_attachment=True,
         download_name="qr_code.png"
     )
-
-
-# ----------------------------
-# GET /stats
-# ----------------------------
-@app.route("/stats", methods=["GET"])
-def get_stats():
-    return jsonify({
-        "generated": stats.get("generated", 0),
-        "decoded": stats.get("decoded", 0),
-        "uploaded": stats.get("uploaded", 0)
-    }), 200
-
 
 if __name__ == "__main__":
     app.run(debug=True)
